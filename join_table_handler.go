@@ -187,14 +187,17 @@ func (s JoinTableHandler) JoinWith(handler JoinTableHandlerInterface, db *DB, so
 
 		foreignFieldValues := scope.getColumnAsArray(foreignFieldNames, scope.Value)
 
-		var condString string
+		var (
+			condString string
+			condValues []interface{}
+		)
 		if len(foreignFieldValues) > 0 {
 			var quotedForeignDBNames []string
 			for _, dbName := range foreignDBNames {
 				quotedForeignDBNames = append(quotedForeignDBNames, tableName+"."+dbName)
 			}
 
-			condString = fmt.Sprintf("%v IN (%v)", toQueryCondition(scope, quotedForeignDBNames), toQueryMarks(foreignFieldValues))
+			condString, condValues = scope.inCondition(quotedForeignDBNames, foreignFieldValues)
 
 			keys := scope.getColumnAsArray(foreignFieldNames, scope.Value)
 			values = append(values, toQueryValues(keys))
@@ -203,7 +206,7 @@ func (s JoinTableHandler) JoinWith(handler JoinTableHandlerInterface, db *DB, so
 		}
 
 		return db.Joins(fmt.Sprintf("INNER JOIN %v ON %v", quotedTableName, strings.Join(joinConditions, " AND "))).
-			Where(condString, toQueryValues(foreignFieldValues)...)
+			Where(condString, condValues...)
 	}
 
 	db.Error = errors.New("wrong source type for join table handler")
