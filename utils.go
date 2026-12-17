@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // NowFunc returns current time, this function is exported in order to be able
@@ -92,6 +94,74 @@ func toQueryMarks(primaryValues [][]interface{}) string {
 		}
 	}
 	return strings.Join(results, ",")
+}
+
+// inCondition returns a "<columns> IN (...)" condition for the given keys, and its arguments.
+//
+// On postgres, a single column is matched with "<column> = ANY (?)" and the keys go in as one array
+// argument. That keeps the number of query parameters constant, where an IN list needs one parameter per
+// key and fails once there are more than 65535 of them.
+func (scope *Scope) inCondition(columns []string, keys [][]interface{}) (string, []interface{}) {
+	if len(columns) == 1 && scope.Dialect().GetName() == "postgres" {
+		if array, ok := keysAsArray(keys); ok {
+			return toQueryCondition(scope, columns) + " = ANY (?)", []interface{}{array}
+		}
+	}
+	return fmt.Sprintf("%v IN (%v)", toQueryCondition(scope, columns), toQueryMarks(keys)), toQueryValues(keys)
+}
+
+// keysAsArray turns single column keys into a postgres array. It reports false unless every key is
+// a string, or every key is an integer, so that other kinds of keys (pointers, uuid types, anything
+// implementing driver.Valuer) are left to the IN list.
+func keysAsArray(keys [][]interface{}) (interface{}, bool) {
+	if len(keys) == 0 {
+		return nil, false
+	}
+	var (
+		stringKeys pq.StringArray
+		intKeys    pq.Int64Array
+	)
+	for _, key := range keys {
+		if len(key) != 1 {
+			return nil, false
+		}
+		if _, isValuer := key[0].(driver.Valuer); isValuer {
+			return nil, false
+		}
+		value := reflect.ValueOf(key[0])
+		switch value.Kind() {
+		case reflect.String:
+			if intKeys != nil {
+				return nil, false
+			}
+			if stringKeys == nil {
+				stringKeys = make(pq.StringArray, 0, len(keys))
+			}
+			stringKeys = append(stringKeys, value.String())
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			if stringKeys != nil {
+				return nil, false
+			}
+			if intKeys == nil {
+				intKeys = make(pq.Int64Array, 0, len(keys))
+			}
+			intKeys = append(intKeys, value.Int())
+		case reflect.Uint8, reflect.Uint16, reflect.Uint32:
+			if stringKeys != nil {
+				return nil, false
+			}
+			if intKeys == nil {
+				intKeys = make(pq.Int64Array, 0, len(keys))
+			}
+			intKeys = append(intKeys, int64(value.Uint()))
+		default:
+			return nil, false
+		}
+	}
+	if stringKeys != nil {
+		return stringKeys, true
+	}
+	return intKeys, true
 }
 
 func toQueryCondition(scope *Scope, columns []string) string {
