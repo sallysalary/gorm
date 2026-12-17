@@ -1,6 +1,7 @@
 package gorm
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
@@ -42,6 +43,22 @@ func TestScopeInCondition(t *testing.T) {
 			keys:      [][]interface{}{{1}, {int64(2)}, {uint8(3)}},
 			wantQuery: `"id" = ANY (?)`,
 			wantArgs:  []interface{}{pq.Int64Array{1, 2, 3}},
+		},
+		{
+			name:      "postgres unsigned integer keys use one array argument",
+			dialect:   &postgres{},
+			columns:   []string{"id"},
+			keys:      [][]interface{}{{uint(1)}, {uint64(2)}, {uint64(math.MaxInt64)}},
+			wantQuery: `"id" = ANY (?)`,
+			wantArgs:  []interface{}{pq.Int64Array{1, 2, math.MaxInt64}},
+		},
+		{
+			name:      "postgres unsigned keys above the int64 range fall back to IN",
+			dialect:   &postgres{},
+			columns:   []string{"id"},
+			keys:      [][]interface{}{{uint64(1)}, {uint64(math.MaxInt64) + 1}},
+			wantQuery: `"id" IN (?,?)`,
+			wantArgs:  []interface{}{uint64(1), uint64(math.MaxInt64) + 1},
 		},
 		{
 			name:      "postgres keys of mixed kinds fall back to IN",

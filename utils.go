@@ -3,6 +3,7 @@ package gorm
 import (
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -112,7 +113,8 @@ func (scope *Scope) inCondition(columns []string, keys [][]interface{}) (string,
 
 // keysAsArray turns single column keys into a postgres array. It reports false unless every key is
 // a string, or every key is an integer, so that other kinds of keys (pointers, uuid types, anything
-// implementing driver.Valuer) are left to the IN list.
+// implementing driver.Valuer) are left to the IN list. So are unsigned keys above math.MaxInt64,
+// which do not fit in an int64 array.
 func keysAsArray(keys [][]interface{}) (interface{}, bool) {
 	if len(keys) == 0 {
 		return nil, false
@@ -129,6 +131,7 @@ func keysAsArray(keys [][]interface{}) (interface{}, bool) {
 			return nil, false
 		}
 		value := reflect.ValueOf(key[0])
+		var number int64
 		switch value.Kind() {
 		case reflect.String:
 			if intKeys != nil {
@@ -138,25 +141,24 @@ func keysAsArray(keys [][]interface{}) (interface{}, bool) {
 				stringKeys = make(pq.StringArray, 0, len(keys))
 			}
 			stringKeys = append(stringKeys, value.String())
+			continue
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			if stringKeys != nil {
+			number = value.Int()
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			if value.Uint() > math.MaxInt64 {
 				return nil, false
 			}
-			if intKeys == nil {
-				intKeys = make(pq.Int64Array, 0, len(keys))
-			}
-			intKeys = append(intKeys, value.Int())
-		case reflect.Uint8, reflect.Uint16, reflect.Uint32:
-			if stringKeys != nil {
-				return nil, false
-			}
-			if intKeys == nil {
-				intKeys = make(pq.Int64Array, 0, len(keys))
-			}
-			intKeys = append(intKeys, int64(value.Uint()))
+			number = int64(value.Uint())
 		default:
 			return nil, false
 		}
+		if stringKeys != nil {
+			return nil, false
+		}
+		if intKeys == nil {
+			intKeys = make(pq.Int64Array, 0, len(keys))
+		}
+		intKeys = append(intKeys, number)
 	}
 	if stringKeys != nil {
 		return stringKeys, true
