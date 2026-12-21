@@ -1421,9 +1421,33 @@ func (scope *Scope) getColumnAsScope(column string) *Scope {
 	return nil
 }
 
+// hasConditions reports whether the statement is limited by a primary key or by
+// a caller condition that builds to non-empty SQL. Empty strings, maps, slices
+// and all-zero structs build to no SQL, and the automatic deleted-at check is
+// not a caller condition, so none of them count.
 func (scope *Scope) hasConditions() bool {
-	return !scope.PrimaryKeyZero() ||
-		len(scope.Search.whereConditions) > 0 ||
-		len(scope.Search.orConditions) > 0 ||
-		len(scope.Search.notConditions) > 0
+	if !scope.PrimaryKeyZero() {
+		return true
+	}
+
+	// Build on a copy so the probe's bind variables never reach the real statement.
+	probe := *scope
+	probe.SQLVars = nil
+
+	for _, clause := range scope.Search.whereConditions {
+		if probe.buildCondition(clause, true) != "" {
+			return true
+		}
+	}
+	for _, clause := range scope.Search.orConditions {
+		if probe.buildCondition(clause, true) != "" {
+			return true
+		}
+	}
+	for _, clause := range scope.Search.notConditions {
+		if probe.buildCondition(clause, false) != "" {
+			return true
+		}
+	}
+	return false
 }
