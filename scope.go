@@ -464,13 +464,64 @@ var (
 	isNumberRegexp      = regexp.MustCompile("^\\s*\\d+\\s*$")                   // match if string is number
 	comparisonRegexp    = regexp.MustCompile("(?i) (=|<>|(>|<)(=?)|LIKE|IS|IN) ")
 	countingQueryRegexp = regexp.MustCompile("(?i)^count(.+)$")
+
+	plainIdentifierRegexp = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_$]*$`)
+	// index column: name, optional prefix length such as `name(10)`, optional sort order
+	indexColumnRegexp = regexp.MustCompile(`^(.+?)(?:\s*\((\d+)\))?(?:\s+((?i:ASC|DESC)))?$`)
+	// foreign key destination such as `cities(id)` or `public.cities(id, code)`
+	foreignKeyDestRegexp    = regexp.MustCompile(`^\s*([a-zA-Z_][a-zA-Z0-9_$]*(?:\.[a-zA-Z_][a-zA-Z0-9_$]*)?)\s*\(\s*([a-zA-Z_][a-zA-Z0-9_$]*(?:\s*,\s*[a-zA-Z_][a-zA-Z0-9_$]*)*)\s*\)\s*$`)
+	referentialActionRegexp = regexp.MustCompile(`(?i)^\s*(CASCADE|RESTRICT|SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION)\s*$`)
+	referentialActionSpaces = regexp.MustCompile(`\s+`)
 )
 
+// quoteIfPossible is for raw query expressions (e.g. ORDER BY); schema statements must use quoteIdentifier.
 func (scope *Scope) quoteIfPossible(str string) string {
 	if columnRegexp.MatchString(str) {
 		return scope.Quote(str)
 	}
 	return str
+}
+
+// quoteIdentifier quotes name as one identifier, doubling the dialect's closing
+// delimiter so the name cannot end the quoted identifier early.
+func (scope *Scope) quoteIdentifier(name string) (string, error) {
+	if name == "" || strings.ContainsRune(name, 0) {
+		return "", fmt.Errorf("invalid identifier %q", name)
+	}
+	empty := scope.Dialect().Quote("")
+	if len(empty) < 2 {
+		if !plainIdentifierRegexp.MatchString(name) {
+			return "", fmt.Errorf("invalid identifier %q", name)
+		}
+		return scope.Dialect().Quote(name), nil
+	}
+	closing := empty[len(empty)-1:]
+	return scope.Dialect().Quote(strings.Replace(name, closing, closing+closing, -1)), nil
+}
+
+func (scope *Scope) quoteIndexColumn(column string) (string, error) {
+	matches := indexColumnRegexp.FindStringSubmatch(strings.TrimSpace(column))
+	if matches == nil {
+		return "", fmt.Errorf("invalid index column %q", column)
+	}
+	quoted, err := scope.quoteIdentifier(strings.TrimSpace(matches[1]))
+	if err != nil {
+		return "", err
+	}
+	if matches[2] != "" {
+		quoted += "(" + matches[2] + ")"
+	}
+	if matches[3] != "" {
+		quoted += " " + strings.ToUpper(matches[3])
+	}
+	return quoted, nil
+}
+
+func referentialAction(action string) (string, error) {
+	if !referentialActionRegexp.MatchString(action) {
+		return "", fmt.Errorf("invalid foreign key action %q", action)
+	}
+	return strings.ToUpper(referentialActionSpaces.ReplaceAllString(strings.TrimSpace(action), " ")), nil
 }
 
 func (scope *Scope) scan(rows *sql.Rows, columns []string, fields []*Field) {
@@ -1217,13 +1268,24 @@ func (scope *Scope) dropColumn(column string) {
 }
 
 func (scope *Scope) addIndex(unique bool, indexName string, column ...string) {
-	if scope.Dialect().HasIndex(scope.TableName(), indexName) {
+	quotedIndexName, err := scope.quoteIdentifier(indexName)
+	if err != nil {
+		scope.Err(err)
 		return
 	}
 
 	var columns []string
 	for _, name := range column {
-		columns = append(columns, scope.quoteIfPossible(name))
+		quotedColumn, err := scope.quoteIndexColumn(name)
+		if err != nil {
+			scope.Err(err)
+			return
+		}
+		columns = append(columns, quotedColumn)
+	}
+
+	if scope.Dialect().HasIndex(scope.TableName(), indexName) {
+		return
 	}
 
 	sqlCreate := "CREATE INDEX"
@@ -1231,18 +1293,41 @@ func (scope *Scope) addIndex(unique bool, indexName string, column ...string) {
 		sqlCreate = "CREATE UNIQUE INDEX"
 	}
 
-	scope.Raw(fmt.Sprintf("%s %v ON %v(%v) %v", sqlCreate, indexName, scope.QuotedTableName(), strings.Join(columns, ", "), scope.whereSQL())).Exec()
+	scope.Raw(fmt.Sprintf("%s %v ON %v(%v) %v", sqlCreate, quotedIndexName, scope.QuotedTableName(), strings.Join(columns, ", "), scope.whereSQL())).Exec()
 }
 
 func (scope *Scope) addForeignKey(field string, dest string, onDelete string, onUpdate string) {
+	quotedField, err := scope.quoteIdentifier(field)
+	if err != nil {
+		scope.Err(err)
+		return
+	}
+	if !foreignKeyDestRegexp.MatchString(dest) {
+		scope.Err(fmt.Errorf("invalid foreign key destination %q", dest))
+		return
+	}
+	if onDelete, err = referentialAction(onDelete); err != nil {
+		scope.Err(err)
+		return
+	}
+	if onUpdate, err = referentialAction(onUpdate); err != nil {
+		scope.Err(err)
+		return
+	}
+
 	// Compatible with old generated key
 	keyName := scope.Dialect().BuildKeyName(scope.TableName(), field, dest, "foreign")
+	quotedKeyName, err := scope.quoteIdentifier(keyName)
+	if err != nil {
+		scope.Err(err)
+		return
+	}
 
 	if scope.Dialect().HasForeignKey(scope.TableName(), keyName) {
 		return
 	}
 	var query = `ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s ON DELETE %s ON UPDATE %s;`
-	scope.Raw(fmt.Sprintf(query, scope.QuotedTableName(), scope.quoteIfPossible(keyName), scope.quoteIfPossible(field), dest, onDelete, onUpdate)).Exec()
+	scope.Raw(fmt.Sprintf(query, scope.QuotedTableName(), quotedKeyName, quotedField, strings.TrimSpace(dest), onDelete, onUpdate)).Exec()
 }
 
 func (scope *Scope) removeForeignKey(field string, dest string) {
