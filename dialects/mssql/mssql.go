@@ -58,7 +58,7 @@ func (mssql) BindVar(i int) string {
 }
 
 func (mssql) Quote(key string) string {
-	return fmt.Sprintf(`[%s]`, key)
+	return "[" + strings.ReplaceAll(key, "]", "]]") + "]"
 }
 
 func (s *mssql) DataTypeOf(field *gorm.StructField) string {
