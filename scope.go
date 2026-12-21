@@ -696,6 +696,10 @@ func (scope *Scope) buildSelectQuery(clause map[string]interface{}) (str string)
 	i := 0
 	for pos, char := range str {
 		if str[pos] == '?' {
+			if i >= len(replacements) {
+				scope.Err(fmt.Errorf("select query has more placeholders than arguments (%d)", len(replacements)))
+				return str
+			}
 			buff.WriteString(replacements[i])
 			i++
 		} else {
