@@ -72,7 +72,7 @@ func (s *sqlite3) DataTypeOf(field *StructField) string {
 
 func (s sqlite3) HasIndex(tableName string, indexName string) bool {
 	var count int
-	s.db.QueryRow(fmt.Sprintf("SELECT count(*) FROM sqlite_master WHERE tbl_name = ? AND sql LIKE '%%INDEX %v ON%%'", indexName), tableName).Scan(&count)
+	s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE tbl_name = ? AND sql LIKE ?", tableName, "%INDEX "+indexName+" ON%").Scan(&count)
 	return count > 0
 }
 

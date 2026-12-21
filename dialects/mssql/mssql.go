@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,10 @@ import (
 	_ "github.com/denisenkom/go-mssqldb"
 	"github.com/jinzhu/gorm"
 )
+
+// Index names are written into DDL unquoted, so only plain (optionally
+// schema-qualified) identifiers are accepted.
+var indexNameRegex = regexp.MustCompile(`^[\p{L}\p{N}_]+(\.[\p{L}\p{N}_]+)*$`)
 
 func setIdentityInsert(scope *gorm.Scope) {
 	if scope.Dialect().GetName() == "mssql" {
@@ -129,6 +134,9 @@ func (s mssql) HasIndex(tableName string, indexName string) bool {
 }
 
 func (s mssql) RemoveIndex(tableName string, indexName string) error {
+	if !indexNameRegex.MatchString(indexName) {
+		return fmt.Errorf("invalid index name %q", indexName)
+	}
 	_, err := s.db.Exec(fmt.Sprintf("DROP INDEX %v ON %v", indexName, s.Quote(tableName)))
 	return err
 }

@@ -1217,6 +1217,11 @@ func (scope *Scope) dropColumn(column string) {
 }
 
 func (scope *Scope) addIndex(unique bool, indexName string, column ...string) {
+	if err := validateIndexName(indexName); err != nil {
+		scope.Err(err)
+		return
+	}
+
 	if scope.Dialect().HasIndex(scope.TableName(), indexName) {
 		return
 	}
@@ -1262,6 +1267,10 @@ func (scope *Scope) removeForeignKey(field string, dest string) {
 }
 
 func (scope *Scope) removeIndex(indexName string) {
+	if err := validateIndexName(indexName); err != nil {
+		scope.Err(err)
+		return
+	}
 	scope.Dialect().RemoveIndex(scope.TableName(), indexName)
 }
 

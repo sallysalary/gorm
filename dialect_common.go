@@ -11,6 +11,17 @@ import (
 
 var keyNameRegex = regexp.MustCompile("[^a-zA-Z0-9]+")
 
+// Index names are written into DDL unquoted, so only plain (optionally
+// schema-qualified) identifiers are accepted.
+var indexNameRegex = regexp.MustCompile(`^[\p{L}\p{N}_]+(\.[\p{L}\p{N}_]+)*$`)
+
+func validateIndexName(indexName string) error {
+	if !indexNameRegex.MatchString(indexName) {
+		return fmt.Errorf("invalid index name %q", indexName)
+	}
+	return nil
+}
+
 // DefaultForeignKeyNamer contains the default foreign key name generator method
 type DefaultForeignKeyNamer struct {
 }
@@ -107,6 +118,9 @@ func (s commonDialect) HasIndex(tableName string, indexName string) bool {
 }
 
 func (s commonDialect) RemoveIndex(tableName string, indexName string) error {
+	if err := validateIndexName(indexName); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(fmt.Sprintf("DROP INDEX %v", indexName))
 	return err
 }

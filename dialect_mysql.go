@@ -130,6 +130,9 @@ func (s *mysql) DataTypeOf(field *StructField) string {
 }
 
 func (s mysql) RemoveIndex(tableName string, indexName string) error {
+	if err := validateIndexName(indexName); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(fmt.Sprintf("DROP INDEX %v ON %v", indexName, s.Quote(tableName)))
 	return err
 }
