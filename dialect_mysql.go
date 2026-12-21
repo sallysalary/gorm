@@ -2,7 +2,6 @@ package gorm
 
 import (
 	"crypto/sha1"
-	"database/sql"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -169,38 +168,33 @@ func (s mysql) HasForeignKey(tableName string, foreignKeyName string) bool {
 	return count > 0
 }
 
+// Schema checks bind every name as a parameter: a SHOW statement would need the
+// names spliced into the SQL text, where a backtick ends the quoted identifier.
 func (s mysql) HasTable(tableName string) bool {
+	var count int
 	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
-	var name string
-	// allow mysql database name with '-' character
-	if err := s.db.QueryRow(fmt.Sprintf("SHOW TABLES FROM `%s` WHERE `Tables_in_%s` = ?", currentDatabase, currentDatabase), tableName).Scan(&name); err != nil {
-		if err == sql.ErrNoRows {
-			return false
-		}
+	if err := s.db.QueryRow("SELECT count(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", currentDatabase, tableName).Scan(&count); err != nil {
 		panic(err)
-	} else {
-		return true
 	}
+	return count > 0
 }
 
 func (s mysql) HasIndex(tableName string, indexName string) bool {
+	var count int
 	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
-	if rows, err := s.db.Query(fmt.Sprintf("SHOW INDEXES FROM `%s` FROM `%s` WHERE Key_name = ?", tableName, currentDatabase), indexName); err != nil {
+	if err := s.db.QueryRow("SELECT count(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?", currentDatabase, tableName, indexName).Scan(&count); err != nil {
 		panic(err)
-	} else {
-		defer rows.Close()
-		return rows.Next()
 	}
+	return count > 0
 }
 
 func (s mysql) HasColumn(tableName string, columnName string) bool {
+	var count int
 	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
-	if rows, err := s.db.Query(fmt.Sprintf("SHOW COLUMNS FROM `%s` FROM `%s` WHERE Field = ?", tableName, currentDatabase), columnName); err != nil {
+	if err := s.db.QueryRow("SELECT count(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?", currentDatabase, tableName, columnName).Scan(&count); err != nil {
 		panic(err)
-	} else {
-		defer rows.Close()
-		return rows.Next()
 	}
+	return count > 0
 }
 
 func (s mysql) CurrentDatabase() (name string) {
