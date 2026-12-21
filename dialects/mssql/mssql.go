@@ -15,21 +15,34 @@ import (
 	"github.com/jinzhu/gorm"
 )
 
+var errIdentityInsertTableName = errors.New("mssql: identity insert requires a table name that is a single identifier")
+
 func setIdentityInsert(scope *gorm.Scope) {
-	if scope.Dialect().GetName() == "mssql" {
-		for _, field := range scope.PrimaryFields() {
-			if _, ok := field.TagSettingsGet("AUTO_INCREMENT"); ok && !field.IsBlank {
-				scope.NewDB().Exec(fmt.Sprintf("SET IDENTITY_INSERT %v ON", scope.TableName()))
-				scope.InstanceSet("mssql:identity_insert_on", true)
+	if scope.HasError() || scope.Dialect().GetName() != "mssql" {
+		return
+	}
+	for _, field := range scope.PrimaryFields() {
+		if _, ok := field.TagSettingsGet("AUTO_INCREMENT"); ok && !field.IsBlank {
+			// QuotedTableName passes names set through Table that contain a space
+			// through unquoted, so the INSERT would carry them as raw SQL.
+			tableName := scope.QuotedTableName()
+			if tableName != scope.Quote(scope.TableName()) {
+				scope.Err(errIdentityInsertTableName)
+				return
 			}
+			if scope.Err(scope.NewDB().Exec(fmt.Sprintf("SET IDENTITY_INSERT %v ON", tableName)).Error) != nil {
+				return
+			}
+			scope.InstanceSet("mssql:identity_insert_on", tableName)
+			return
 		}
 	}
 }
 
 func turnOffIdentityInsert(scope *gorm.Scope) {
 	if scope.Dialect().GetName() == "mssql" {
-		if _, ok := scope.InstanceGet("mssql:identity_insert_on"); ok {
-			scope.NewDB().Exec(fmt.Sprintf("SET IDENTITY_INSERT %v OFF", scope.TableName()))
+		if tableName, ok := scope.InstanceGet("mssql:identity_insert_on"); ok {
+			scope.Err(scope.NewDB().Exec(fmt.Sprintf("SET IDENTITY_INSERT %v OFF", tableName)).Error)
 		}
 	}
 }
@@ -58,7 +71,7 @@ func (mssql) BindVar(i int) string {
 }
 
 func (mssql) Quote(key string) string {
-	return fmt.Sprintf(`[%s]`, key)
+	return fmt.Sprintf(`[%s]`, strings.Replace(key, "]", "]]", -1))
 }
 
 func (s *mssql) DataTypeOf(field *gorm.StructField) string {
