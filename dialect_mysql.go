@@ -26,7 +26,7 @@ func (mysql) GetName() string {
 }
 
 func (mysql) Quote(key string) string {
-	return fmt.Sprintf("`%s`", key)
+	return "`" + strings.ReplaceAll(key, "`", "``") + "`"
 }
 
 // Get Data Type for MySQL Dialect
