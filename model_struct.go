@@ -56,6 +56,26 @@ func (s *ModelStruct) TableName(db *DB) string {
 	return DefaultTableNameHandler(db, s.defaultTableName)
 }
 
+// defaultPolymorphicValue returns the model type's own table name. The result is
+// cached with the model struct for the life of the process, so it must not depend
+// on the calling DB's per-call state such as a Table() override or Set() values.
+func (s *ModelStruct) defaultPolymorphicValue(db *DB) string {
+	if db != nil && db.parent != nil {
+		db = db.parent.New()
+	}
+	value := reflect.New(s.ModelType).Interface()
+	if tabler, ok := value.(tabler); ok {
+		return tabler.TableName()
+	}
+	if tabler, ok := value.(dbTabler); ok {
+		return tabler.TableName(db)
+	}
+	if db != nil {
+		db = db.Model(value)
+	}
+	return s.TableName(db)
+}
+
 // StructField model field's struct definition
 type StructField struct {
 	DBName          string
@@ -382,7 +402,7 @@ func (scope *Scope) getModelStruct(rootScope *Scope, allFields []*StructField) *
 											if value, ok := field.TagSettingsGet("POLYMORPHIC_VALUE"); ok {
 												relationship.PolymorphicValue = value
 											} else {
-												relationship.PolymorphicValue = scope.TableName()
+												relationship.PolymorphicValue = modelStruct.defaultPolymorphicValue(scope.db)
 											}
 											polymorphicType.IsForeignKey = true
 										}
@@ -486,7 +506,7 @@ func (scope *Scope) getModelStruct(rootScope *Scope, allFields []*StructField) *
 									if value, ok := field.TagSettingsGet("POLYMORPHIC_VALUE"); ok {
 										relationship.PolymorphicValue = value
 									} else {
-										relationship.PolymorphicValue = scope.TableName()
+										relationship.PolymorphicValue = modelStruct.defaultPolymorphicValue(scope.db)
 									}
 									polymorphicType.IsForeignKey = true
 								}
