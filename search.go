@@ -54,19 +54,19 @@ func (s *search) clone() *search {
 		ignoreOrderQuery: s.ignoreOrderQuery,
 	}
 	for i, value := range s.whereConditions {
-		clone.whereConditions[i] = value
+		clone.whereConditions[i] = copyCondition(value)
 	}
 	for i, value := range s.orConditions {
-		clone.orConditions[i] = value
+		clone.orConditions[i] = copyCondition(value)
 	}
 	for i, value := range s.notConditions {
-		clone.notConditions[i] = value
+		clone.notConditions[i] = copyCondition(value)
 	}
 	for i, value := range s.havingConditions {
-		clone.havingConditions[i] = value
+		clone.havingConditions[i] = copyCondition(value)
 	}
 	for i, value := range s.joinConditions {
-		clone.joinConditions[i] = value
+		clone.joinConditions[i] = copyCondition(value)
 	}
 	for i, value := range s.initAttrs {
 		clone.initAttrs[i] = value
@@ -84,6 +84,14 @@ func (s *search) clone() *search {
 		clone.preload[i] = value
 	}
 	return &clone
+}
+
+func copyCondition(condition map[string]interface{}) map[string]interface{} {
+	copied := make(map[string]interface{}, len(condition))
+	for key, value := range condition {
+		copied[key] = value
+	}
+	return copied
 }
 
 func (s *search) Where(query interface{}, values ...interface{}) *search {
