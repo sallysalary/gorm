@@ -3,6 +3,7 @@ package gorm_test
 import (
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/jinzhu/gorm"
 
@@ -553,6 +554,61 @@ func TestOr(t *testing.T) {
 	DB.Where("name = ?", user1.Name).Or("name = ?", user2.Name).Find(&users)
 	if len(users) != 2 {
 		t.Errorf("Find users with or")
+	}
+}
+
+func TestPrimaryKeySliceChainConcurrentUse(t *testing.T) {
+	user1 := User{Name: "SharedChainUser1", Role: Role{"shared_chain"}}
+	user2 := User{Name: "SharedChainUser2", Role: Role{"shared_chain"}}
+	user3 := User{Name: "SharedChainUser3", Role: Role{"shared_chain"}}
+	DB.Save(&user1).Save(&user2).Save(&user3)
+
+	// Other tests register callbacks on DB that are not safe for concurrent use.
+	db, err := OpenTestConnection()
+	if err != nil {
+		t.Fatalf("open test connection: %v", err)
+	}
+	defer db.Close()
+
+	ids := []int64{user1.Id, user2.Id}
+	scoped := db.Model(&User{}).Where("role = ?", "shared_chain")
+	chains := map[string]struct {
+		chain *gorm.DB
+		want  int
+	}{
+		"where":  {scoped.Where(ids), 2},
+		"or":     {db.Model(&User{}).Where("name = ?", user3.Name).Or(ids), 3},
+		"not":    {scoped.Not(ids), 1},
+		"having": {scoped.Group("id").Having(ids), 2},
+	}
+
+	for name, c := range chains {
+		t.Run(name, func(t *testing.T) {
+			var wg sync.WaitGroup
+			errs := make(chan error, 8)
+			for i := 0; i < 8; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := 0; j < 10; j++ {
+						var users []User
+						if err := c.chain.Find(&users).Error; err != nil {
+							errs <- err
+							return
+						}
+						if len(users) != c.want {
+							errs <- fmt.Errorf("found %d users, want %d", len(users), c.want)
+							return
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Error(err)
+			}
+		})
 	}
 }
 

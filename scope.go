@@ -539,6 +539,9 @@ func (scope *Scope) buildCondition(clause map[string]interface{}, include bool) 
 		inSQL = "NOT IN"
 	}
 
+	// clause may be shared by concurrent queries on the same chain, so it must not be written to here.
+	args, _ := clause["args"].([]interface{})
+
 	switch value := clause["query"].(type) {
 	case sql.NullInt64:
 		return fmt.Sprintf("(%v.%v %s %v)", quotedTableName, quotedPrimaryKey, equalSQL, value.Int64)
@@ -549,7 +552,7 @@ func (scope *Scope) buildCondition(clause map[string]interface{}, include bool) 
 			return
 		}
 		str = fmt.Sprintf("(%v.%v %s (?))", quotedTableName, quotedPrimaryKey, inSQL)
-		clause["args"] = []interface{}{value}
+		args = []interface{}{value}
 	case string:
 		if isNumberRegexp.MatchString(value) {
 			return fmt.Sprintf("(%v.%v %s %v)", quotedTableName, quotedPrimaryKey, equalSQL, scope.AddToVars(value))
@@ -601,7 +604,6 @@ func (scope *Scope) buildCondition(clause map[string]interface{}, include bool) 
 	}
 
 	replacements := []string{}
-	args := clause["args"].([]interface{})
 	for _, arg := range args {
 		var err error
 		switch reflect.ValueOf(arg).Kind() {

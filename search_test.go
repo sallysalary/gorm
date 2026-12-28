@@ -3,6 +3,7 @@ package gorm
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -27,6 +28,39 @@ func TestCloneSearch(t *testing.T) {
 
 	if reflect.DeepEqual(s.Select, s1.Select) {
 		t.Errorf("selectStr should be copied")
+	}
+}
+
+func TestCloneSearchCopiesConditionMaps(t *testing.T) {
+	s := new(search)
+	s.Where([]int{1, 2}).Or([]int{3}).Not([]int{4}).Having([]int{5})
+
+	s1 := s.clone()
+	for _, conditions := range [][]map[string]interface{}{s1.whereConditions, s1.orConditions, s1.notConditions, s1.havingConditions} {
+		conditions[0]["args"] = []interface{}{"changed"}
+	}
+
+	for _, conditions := range [][]map[string]interface{}{s.whereConditions, s.orConditions, s.notConditions, s.havingConditions} {
+		if args := conditions[0]["args"].([]interface{}); len(args) != 0 {
+			t.Errorf("clone should not share condition maps, got args %v", args)
+		}
+	}
+}
+
+func TestBuildConditionDoesNotModifyClause(t *testing.T) {
+	db := &DB{dialect: &sqlite3{}}
+	db.parent = db
+	scope := db.NewScope(&struct{ ID int }{})
+	clause := map[string]interface{}{"query": []int{1, 2}, "args": []interface{}{}}
+
+	if sql := scope.buildCondition(clause, true); !strings.Contains(sql, "IN") {
+		t.Errorf("expected an IN condition, got %q", sql)
+	}
+	if args := clause["args"].([]interface{}); len(args) != 0 {
+		t.Errorf("buildCondition should not write args into the clause, got %v", args)
+	}
+	if len(scope.SQLVars) != 2 {
+		t.Errorf("expected 2 bound vars, got %v", scope.SQLVars)
 	}
 }
 
