@@ -543,6 +543,73 @@ func TestLimitAndOffsetSQL(t *testing.T) {
 	}
 }
 
+func TestRowQueriesWithUnparseableLimitAndOffset(t *testing.T) {
+	for i := 1; i <= 4; i++ {
+		if err := DB.Save(&User{Name: fmt.Sprintf("RowQueryLimitUser%d", i), Age: int64(i)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := DB.Model(&User{}).Where("name LIKE ?", "RowQueryLimitUser%").Order("age")
+
+	rows, err := scope.Limit(1).Rows()
+	if err != nil {
+		t.Fatalf("Rows with a valid limit should not fail, but got %v", err)
+	}
+	var count int
+	for rows.Next() {
+		count++
+	}
+	rows.Close()
+	if count != 1 {
+		t.Errorf("Rows with limit 1 should return 1 row, but got %d", count)
+	}
+
+	tests := []struct {
+		name          string
+		limit, offset interface{}
+	}{
+		{name: "Limit letters", limit: "not-a-number"},
+		{name: "Limit overflow", limit: "9223372036854775808"},
+		{name: "Limit float", limit: float64(1000000)}, // 1e+06
+		{name: "Offset letters", limit: 1, offset: "not-a-number"},
+		{name: "Offset float", limit: 1, offset: float64(1000000)}, // 1e+06
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query := scope.Limit(tt.limit)
+			if tt.offset != nil {
+				query = query.Offset(tt.offset)
+			}
+
+			if rows, err := query.Rows(); err == nil {
+				rows.Close()
+				t.Error("Rows should return the limit/offset parse error")
+			}
+
+			var name string
+			if err := query.Select("name").Row().Scan(&name); err == nil || name != "" {
+				t.Errorf("Row should return the limit/offset parse error, but got err=%v name=%q", err, name)
+			}
+
+			var names []string
+			if err := query.Pluck("name", &names).Error; err == nil || len(names) != 0 {
+				t.Errorf("Pluck should fail without writing results, but got err=%v names=%v", err, names)
+			}
+
+			total := -1
+			if err := query.Count(&total).Error; err == nil || total != -1 {
+				t.Errorf("Count should fail without writing a result, but got err=%v count=%d", err, total)
+			}
+
+			var users []User
+			if err := query.Find(&users).Error; err == nil || len(users) != 0 {
+				t.Errorf("Find should fail without writing results, but got err=%v users=%d", err, len(users))
+			}
+		})
+	}
+}
+
 func TestOr(t *testing.T) {
 	user1 := User{Name: "OrUser1", Age: 1}
 	user2 := User{Name: "OrUser2", Age: 10}
