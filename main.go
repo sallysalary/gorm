@@ -473,7 +473,22 @@ func (s *DB) Save(value interface{}) *DB {
 	if !scope.PrimaryKeyZero() {
 		newDB := scope.callCallbacks(s.parent.callbacks.updates).db
 		if newDB.Error == nil && newDB.RowsAffected == 0 {
-			return s.New().Table(scope.TableName()).FirstOrCreate(value)
+			lookup := s.New().Table(scope.TableName())
+			if result := lookup.First(value); result.Error == nil {
+				return lookup
+			} else if !result.RecordNotFound() {
+				return result
+			}
+			// Insert through s so the caller's Select/Omit still apply, keeping the requested primary key.
+			create := s.Table(scope.TableName())
+			if selectAttrs := scope.SelectAttrs(); len(selectAttrs) > 0 {
+				columns := append([]string{}, selectAttrs...)
+				for _, field := range scope.PrimaryFields() {
+					columns = append(columns, field.DBName)
+				}
+				create = create.Select(columns)
+			}
+			return create.Create(value)
 		}
 		return newDB
 	}

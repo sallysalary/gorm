@@ -84,9 +84,13 @@ func saveBeforeAssociationsCallback(scope *Scope) {
 				if len(relationship.ForeignFieldNames) != 0 {
 					// set value's foreign key
 					for idx, fieldName := range relationship.ForeignFieldNames {
+						ownField, ok := scope.FieldByName(fieldName)
+						if !ok {
+							continue
+						}
 						associationForeignName := relationship.AssociationForeignDBNames[idx]
 						if foreignField, ok := scope.New(fieldValue).FieldByName(associationForeignName); ok {
-							scope.Err(scope.SetColumn(fieldName, foreignField.Field.Interface()))
+							scope.Err(scope.setAssociationReference(ownField, foreignField.Field.Interface()))
 						}
 					}
 				}
