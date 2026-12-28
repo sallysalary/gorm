@@ -342,7 +342,11 @@ func (association *Association) saveAssociations(values ...interface{}) *Associa
 		if relationship.Kind == "many_to_many" {
 			association.setErr(relationship.JoinTableHandler.Add(relationship.JoinTableHandler, scope.NewDB(), scope.Value, reflectValue.Interface()))
 		} else {
-			association.setErr(scope.NewDB().Select(field.Name).Save(scope.Value).Error)
+			selectAttrs := []string{field.Name}
+			if relationship.Kind == "belongs_to" {
+				selectAttrs = append(selectAttrs, relationship.ForeignDBNames...)
+			}
+			association.setErr(scope.NewDB().Select(selectAttrs).Save(scope.Value).Error)
 
 			if setFieldBackToValue {
 				reflectValue.Elem().Set(field.Field)

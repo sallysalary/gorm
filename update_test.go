@@ -216,7 +216,7 @@ func TestSelectWithUpdate(t *testing.T) {
 	}
 	reloadUser.Company = Company{Name: "new company"}
 
-	DB.Select("Name", "BillingAddress", "CreditCard", "Company", "Emails").Save(&reloadUser)
+	DB.Select("Name", "BillingAddress", "BillingAddressID", "CreditCard", "Company", "CompanyID", "Emails").Save(&reloadUser)
 
 	var queryUser User
 	DB.Preload("BillingAddress").Preload("ShippingAddress").
@@ -461,5 +461,47 @@ func TestUpdateDecodeVirtualAttributes(t *testing.T) {
 
 	if user.IgnoreMe != 100 {
 		t.Errorf("should decode virtual attributes to struct, so it could be used in callbacks")
+	}
+}
+
+func TestUpdateWithOmittedBelongsToForeignKey(t *testing.T) {
+	DB.AutoMigrate(&recordAccount{}, &recordEntry{})
+
+	original, other := recordAccount{Name: "original"}, recordAccount{Name: "other"}
+	DB.Create(&original).Create(&other)
+
+	cases := []struct {
+		name   string
+		db     *gorm.DB
+		update func(*recordEntry)
+		wantID uint
+	}{
+		{"omit field name", DB.Omit("AccountID"), func(e *recordEntry) { e.AccountID = other.ID }, original.ID},
+		{"omit column name", DB.Omit("account_id"), func(e *recordEntry) { e.AccountID = other.ID }, original.ID},
+		{"omit with association set", DB.Omit("AccountID"), func(e *recordEntry) { e.Account = other }, original.ID},
+		{"select without foreign key", DB.Select("Label", "Account"), func(e *recordEntry) { e.AccountID = other.ID }, original.ID},
+		{"foreign key allowed", DB, func(e *recordEntry) { e.AccountID = other.ID }, other.ID},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			entry := recordEntry{Label: c.name, AccountID: original.ID}
+			if err := DB.Create(&entry).Error; err != nil {
+				t.Fatalf("create entry: %v", err)
+			}
+
+			c.update(&entry)
+			if err := c.db.Save(&entry).Error; err != nil {
+				t.Fatalf("save entry: %v", err)
+			}
+
+			var stored recordEntry
+			if err := DB.First(&stored, entry.ID).Error; err != nil {
+				t.Fatalf("reload entry: %v", err)
+			}
+			if stored.AccountID != c.wantID {
+				t.Errorf("stored account id %d, want %d", stored.AccountID, c.wantID)
+			}
+		})
 	}
 }

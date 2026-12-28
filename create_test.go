@@ -239,7 +239,7 @@ func TestAnonymousField(t *testing.T) {
 
 func TestSelectWithCreate(t *testing.T) {
 	user := getPreparedUser("select_user", "select_with_create")
-	DB.Select("Name", "BillingAddress", "CreditCard", "Company", "Emails").Create(user)
+	DB.Select("Name", "BillingAddress", "BillingAddressID", "CreditCard", "Company", "CompanyID", "Emails").Create(user)
 
 	var queryuser User
 	DB.Preload("BillingAddress").Preload("ShippingAddress").
@@ -303,11 +303,75 @@ func TestFixFullTableScanWhenInsertIgnore(t *testing.T) {
 
 	DB.Callback().Query().Register("gorm:fix_full_table_scan", func(scope *gorm.Scope) {
 		if strings.Contains(scope.SQL, "SELECT") && strings.Contains(scope.SQL, "pandas") && len(scope.SQLVars) == 0 {
-		    t.Error("Should skip force reload when ignore duplicate panda insert")
+			t.Error("Should skip force reload when ignore duplicate panda insert")
 		}
 	})
 
 	if DB.Dialect().GetName() == "mysql" && DB.Set("gorm:insert_modifier", "IGNORE").Create(&pandaYuanYuan).Error != nil {
 		t.Error("Should ignore duplicate panda insert by insert modifier:IGNORE ")
+	}
+}
+
+type recordAccount struct {
+	ID   uint
+	Name string
+}
+
+type recordEntry struct {
+	ID        uint
+	Label     string
+	AccountID uint
+	Account   recordAccount `gorm:"association_autoupdate:false;association_autocreate:false"`
+}
+
+func TestCreateWithOmittedBelongsToForeignKey(t *testing.T) {
+	DB.AutoMigrate(&recordAccount{}, &recordEntry{})
+
+	account := recordAccount{Name: "account"}
+	if err := DB.Create(&account).Error; err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		db     *gorm.DB
+		save   bool
+		entry  recordEntry
+		wantID uint
+	}{
+		{"omit field name", DB.Omit("AccountID"), false, recordEntry{AccountID: account.ID}, 0},
+		{"omit column name", DB.Omit("account_id"), false, recordEntry{AccountID: account.ID}, 0},
+		{"omit with association set", DB.Omit("AccountID"), false, recordEntry{Account: account}, 0},
+		{"omit on save", DB.Omit("AccountID"), true, recordEntry{AccountID: account.ID}, 0},
+		{"select without foreign key", DB.Select("Label", "Account"), false, recordEntry{AccountID: account.ID}, 0},
+		{"select without foreign key with association set", DB.Select("Label", "Account"), false, recordEntry{Account: account}, 0},
+		{"foreign key allowed", DB, false, recordEntry{AccountID: account.ID}, account.ID},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			entry := c.entry
+			entry.Label = c.name
+			var err error
+			if c.save {
+				err = c.db.Save(&entry).Error
+			} else {
+				err = c.db.Create(&entry).Error
+			}
+			if err != nil {
+				t.Fatalf("create entry: %v", err)
+			}
+
+			var stored recordEntry
+			if err := DB.First(&stored, entry.ID).Error; err != nil {
+				t.Fatalf("reload entry: %v", err)
+			}
+			if stored.Label != c.name {
+				t.Errorf("stored label %q, want %q", stored.Label, c.name)
+			}
+			if stored.AccountID != c.wantID {
+				t.Errorf("stored account id %d, want %d", stored.AccountID, c.wantID)
+			}
+		})
 	}
 }
