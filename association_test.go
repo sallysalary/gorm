@@ -1048,3 +1048,210 @@ func TestAutoSaveMany2ManyAssociation(t *testing.T) {
 		t.Errorf("Relationship should been updated")
 	}
 }
+
+type tenantAccount struct {
+	ID       uint `gorm:"primary_key"`
+	TenantID uint
+	OrgID    *uint
+	Org      tenantOrg
+	Card     tenantCard    `gorm:"foreignkey:AccountID"`
+	Emails   []tenantEmail `gorm:"foreignkey:AccountID"`
+	Labels   []tenantLabel `gorm:"many2many:tenant_account_labels;"`
+}
+
+type tenantOrg struct {
+	ID   uint `gorm:"primary_key"`
+	Name string
+}
+
+type tenantCard struct {
+	ID        uint `gorm:"primary_key"`
+	AccountID uint
+}
+
+type tenantEmail struct {
+	ID        uint `gorm:"primary_key"`
+	AccountID uint
+}
+
+type tenantLabel struct {
+	ID   uint `gorm:"primary_key"`
+	Name string
+}
+
+type tenantFixture struct {
+	account         tenantAccount
+	org, newOrg     tenantOrg
+	card, newCard   tenantCard
+	email, newEmail tenantEmail
+	label, newLabel tenantLabel
+}
+
+type tenantLinks struct {
+	orgID, cardAccountID, newCardAccountID, emailAccountID, newEmailAccountID uint
+	hasLabel, hasNewLabel                                                     bool
+}
+
+func newTenantFixture(t *testing.T, tenantID uint) *tenantFixture {
+	f := &tenantFixture{org: tenantOrg{Name: "org"}, newOrg: tenantOrg{Name: "new org"}, label: tenantLabel{Name: "label"}, newLabel: tenantLabel{Name: "new label"}}
+	for _, value := range []interface{}{&f.org, &f.newOrg, &f.label, &f.newLabel, &f.newCard, &f.newEmail} {
+		if err := DB.Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.account = tenantAccount{TenantID: tenantID, OrgID: &f.org.ID}
+	if err := DB.Create(&f.account).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.card = tenantCard{AccountID: f.account.ID}
+	f.email = tenantEmail{AccountID: f.account.ID}
+	if err := DB.Create(&f.card).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := DB.Create(&f.email).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := DB.Model(&f.account).Association("Labels").Append(&f.label).Error; err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// requestedAccount is the account as a caller identifies it by primary key, with
+// its single-record associations loaded.
+func (f *tenantFixture) requestedAccount() *tenantAccount {
+	return &tenantAccount{ID: f.account.ID, Org: f.org, Card: f.card}
+}
+
+func (f *tenantFixture) initialLinks() tenantLinks {
+	return tenantLinks{orgID: f.org.ID, cardAccountID: f.account.ID, emailAccountID: f.account.ID, hasLabel: true}
+}
+
+func (f *tenantFixture) links(t *testing.T) tenantLinks {
+	var (
+		account         tenantAccount
+		card, newCard   tenantCard
+		email, newEmail tenantEmail
+		labels          []tenantLabel
+		links           tenantLinks
+	)
+	DB.First(&account, f.account.ID)
+	DB.First(&card, f.card.ID)
+	DB.First(&newCard, f.newCard.ID)
+	DB.First(&email, f.email.ID)
+	DB.First(&newEmail, f.newEmail.ID)
+	if err := DB.Model(&f.account).Association("Labels").Find(&labels).Error; err != nil {
+		t.Fatal(err)
+	}
+	if account.OrgID != nil {
+		links.orgID = *account.OrgID
+	}
+	links.cardAccountID, links.newCardAccountID = card.AccountID, newCard.AccountID
+	links.emailAccountID, links.newEmailAccountID = email.AccountID, newEmail.AccountID
+	for _, label := range labels {
+		links.hasLabel = links.hasLabel || label.ID == f.label.ID
+		links.hasNewLabel = links.hasNewLabel || label.ID == f.newLabel.ID
+	}
+	return links
+}
+
+func TestAssociationWritesKeepQueryConditions(t *testing.T) {
+	DB.DropTableIfExists(&tenantAccount{}, &tenantOrg{}, &tenantCard{}, &tenantEmail{}, &tenantLabel{}, "tenant_account_labels")
+	if err := DB.AutoMigrate(&tenantAccount{}, &tenantOrg{}, &tenantCard{}, &tenantEmail{}, &tenantLabel{}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	const ownTenant, otherTenant = 1, 2
+	filters := map[string]func() *gorm.DB{
+		"Where": func() *gorm.DB { return DB.Where("tenant_id = ?", ownTenant) },
+		"Not":   func() *gorm.DB { return DB.Not("tenant_id = ?", otherTenant) },
+		"Or":    func() *gorm.DB { return DB.Or("tenant_id = ?", ownTenant) },
+	}
+	operations := []struct {
+		name   string
+		column string
+		run    func(*gorm.Association, *tenantFixture) *gorm.Association
+		expect func(*tenantLinks, *tenantFixture)
+	}{
+		{"BelongsToAppend", "Org", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Append(&f.newOrg) },
+			func(l *tenantLinks, f *tenantFixture) { l.orgID = f.newOrg.ID }},
+		{"BelongsToReplace", "Org", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Replace(&f.newOrg) },
+			func(l *tenantLinks, f *tenantFixture) { l.orgID = f.newOrg.ID }},
+		{"BelongsToClear", "Org", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Clear() },
+			func(l *tenantLinks, f *tenantFixture) { l.orgID = 0 }},
+		{"BelongsToDelete", "Org", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Delete(&f.org) },
+			func(l *tenantLinks, f *tenantFixture) { l.orgID = 0 }},
+		{"HasOneAppend", "Card", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Append(&f.newCard) },
+			func(l *tenantLinks, f *tenantFixture) { l.cardAccountID, l.newCardAccountID = 0, f.account.ID }},
+		{"HasOneClear", "Card", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Clear() },
+			func(l *tenantLinks, f *tenantFixture) { l.cardAccountID = 0 }},
+		{"HasOneDelete", "Card", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Delete(&f.card) },
+			func(l *tenantLinks, f *tenantFixture) { l.cardAccountID = 0 }},
+		{"HasManyAppend", "Emails", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Append(&f.newEmail) },
+			func(l *tenantLinks, f *tenantFixture) { l.newEmailAccountID = f.account.ID }},
+		{"HasManyReplace", "Emails", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Replace(&f.newEmail) },
+			func(l *tenantLinks, f *tenantFixture) { l.emailAccountID, l.newEmailAccountID = 0, f.account.ID }},
+		{"HasManyClear", "Emails", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Clear() },
+			func(l *tenantLinks, f *tenantFixture) { l.emailAccountID = 0 }},
+		{"HasManyDelete", "Emails", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Delete(&f.email) },
+			func(l *tenantLinks, f *tenantFixture) { l.emailAccountID = 0 }},
+		{"ManyToManyAppend", "Labels", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Append(&f.newLabel) },
+			func(l *tenantLinks, f *tenantFixture) { l.hasNewLabel = true }},
+		{"ManyToManyReplace", "Labels", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Replace(&f.newLabel) },
+			func(l *tenantLinks, f *tenantFixture) { l.hasLabel, l.hasNewLabel = false, true }},
+		{"ManyToManyClear", "Labels", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Clear() },
+			func(l *tenantLinks, f *tenantFixture) { l.hasLabel = false }},
+		{"ManyToManyDelete", "Labels", func(a *gorm.Association, f *tenantFixture) *gorm.Association { return a.Delete(&f.label) },
+			func(l *tenantLinks, f *tenantFixture) { l.hasLabel = false }},
+	}
+
+	for filterName, filter := range filters {
+		for _, op := range operations {
+			t.Run(filterName+"/"+op.name, func(t *testing.T) {
+				own, other := newTenantFixture(t, ownTenant), newTenantFixture(t, otherTenant)
+
+				err := op.run(filter().Model(other.requestedAccount()).Association(op.column), other).Error
+				if err != gorm.ErrRecordNotFound {
+					t.Errorf("association write on filtered-out record should return ErrRecordNotFound, got %v", err)
+				}
+				if got := other.links(t); got != other.initialLinks() {
+					t.Errorf("filtered-out record's associations changed to %+v", got)
+				}
+
+				if err := op.run(filter().Model(own.requestedAccount()).Association(op.column), own).Error; err != nil {
+					t.Fatalf("association write on matching record failed: %v", err)
+				}
+				want := own.initialLinks()
+				op.expect(&want, own)
+				if got := own.links(t); got != want {
+					t.Errorf("matching record's associations are %+v, want %+v", got, want)
+				}
+				if got := other.links(t); got != other.initialLinks() {
+					t.Errorf("other record's associations changed to %+v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestBelongsToDeleteOnlyClearsSourceRecord(t *testing.T) {
+	DB.AutoMigrate(&tenantAccount{}, &tenantOrg{})
+	org := tenantOrg{Name: "shared org"}
+	DB.Create(&org)
+	account, peer := tenantAccount{OrgID: &org.ID, Org: org}, tenantAccount{OrgID: &org.ID}
+	DB.Create(&account)
+	DB.Create(&peer)
+
+	if err := DB.Model(&account).Association("Org").Delete(&org).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	DB.First(&account, account.ID)
+	DB.First(&peer, peer.ID)
+	if account.OrgID != nil {
+		t.Errorf("account's org should be cleared, got %v", *account.OrgID)
+	}
+	if peer.OrgID == nil || *peer.OrgID != org.ID {
+		t.Errorf("other account sharing the org should keep it")
+	}
+}
