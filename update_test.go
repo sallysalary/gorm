@@ -449,6 +449,161 @@ func TestUpdatesTableWithIgnoredValues(t *testing.T) {
 	}
 }
 
+// Saving must not change a belongs-to foreign key the caller froze with Omit
+// or left out of Select. The association field can be empty or can point at
+// another parent; neither case may reassign the row.
+func TestSaveKeepsFrozenBelongsToForeignKey(t *testing.T) {
+	type frozenOwner struct {
+		Id   int64
+		Name string
+	}
+	type frozenRecord struct {
+		Id      int64
+		Label   string
+		OwnerID int64
+		Owner   frozenOwner
+	}
+
+	if err := DB.AutoMigrate(&frozenOwner{}, &frozenRecord{}).Error; err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	seed := func(t *testing.T) (original, other frozenOwner, row frozenRecord) {
+		t.Helper()
+		original = frozenOwner{Name: "original-owner"}
+		other = frozenOwner{Name: "other-owner"}
+		if err := DB.Create(&original).Error; err != nil {
+			t.Fatalf("create original owner: %v", err)
+		}
+		if err := DB.Create(&other).Error; err != nil {
+			t.Fatalf("create other owner: %v", err)
+		}
+		row = frozenRecord{Label: "kept", OwnerID: original.Id}
+		if err := DB.Create(&row).Error; err != nil {
+			t.Fatalf("create record: %v", err)
+		}
+		return original, other, row
+	}
+
+	assertStored := func(t *testing.T, id int64, ownerID int64, label string) {
+		t.Helper()
+		var stored frozenRecord
+		if err := DB.First(&stored, id).Error; err != nil {
+			t.Fatalf("reload record: %v", err)
+		}
+		if stored.OwnerID != ownerID {
+			t.Fatalf("belongs-to foreign key = %d, want %d", stored.OwnerID, ownerID)
+		}
+		if stored.Label != label {
+			t.Fatalf("allowed column Label = %q, want %q", stored.Label, label)
+		}
+	}
+
+	t.Run("omit field with empty association", func(t *testing.T) {
+		original, other, row := seed(t)
+		submitted := frozenRecord{Id: row.Id, Label: "renamed", OwnerID: other.Id}
+		if err := DB.Omit("OwnerID").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, row.Id, original.Id, "renamed")
+	})
+
+	t.Run("omit column with empty association", func(t *testing.T) {
+		original, other, row := seed(t)
+		submitted := frozenRecord{Id: row.Id, Label: "renamed-by-column", OwnerID: other.Id}
+		if err := DB.Omit("owner_id").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, row.Id, original.Id, "renamed-by-column")
+	})
+
+	t.Run("omit field while association points at another owner", func(t *testing.T) {
+		original, other, row := seed(t)
+		submitted := frozenRecord{
+			Id:      row.Id,
+			Label:   "reassigned",
+			OwnerID: original.Id,
+			Owner:   other,
+		}
+		if err := DB.Omit("OwnerID").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, row.Id, original.Id, "reassigned")
+	})
+
+	t.Run("select leaves foreign key out while association stays selected", func(t *testing.T) {
+		original, other, row := seed(t)
+		submitted := frozenRecord{Id: row.Id, Label: "selected", OwnerID: other.Id}
+		if err := DB.Select("Label", "Owner").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, row.Id, original.Id, "selected")
+	})
+
+	t.Run("foreign key changes when it is not frozen", func(t *testing.T) {
+		_, other, row := seed(t)
+		submitted := frozenRecord{Id: row.Id, Label: "moved", OwnerID: other.Id}
+		if err := DB.Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, row.Id, other.Id, "moved")
+	})
+
+	t.Run("omit wins over selected association", func(t *testing.T) {
+		original, other, row := seed(t)
+		submitted := frozenRecord{Id: row.Id, Label: "both", OwnerID: other.Id, Owner: other}
+		if err := DB.Select("Label", "Owner").Omit("OwnerID").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, row.Id, original.Id, "both")
+	})
+
+	t.Run("updates with omitted foreign key and populated association", func(t *testing.T) {
+		original, other, row := seed(t)
+		if err := DB.Model(&row).Omit("OwnerID").Updates(frozenRecord{Label: "updated", Owner: other}).Error; err != nil {
+			t.Fatalf("updates: %v", err)
+		}
+		assertStored(t, row.Id, original.Id, "updated")
+	})
+
+	t.Run("save of a new record leaves omitted foreign key unset", func(t *testing.T) {
+		_, other, _ := seed(t)
+		submitted := frozenRecord{Label: "created", OwnerID: other.Id, Owner: other}
+		if err := DB.Omit("OwnerID").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, submitted.Id, 0, "created")
+	})
+
+	t.Run("save of a missing record leaves omitted foreign key unset", func(t *testing.T) {
+		_, other, row := seed(t)
+		submitted := frozenRecord{Id: row.Id + 100000, Label: "inserted", OwnerID: other.Id}
+		if err := DB.Omit("OwnerID").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, submitted.Id, 0, "inserted")
+	})
+
+	t.Run("save of a missing record keeps its id and leaves unselected foreign key unset", func(t *testing.T) {
+		_, other, row := seed(t)
+		submitted := frozenRecord{Id: row.Id + 200000, Label: "inserted-selected", OwnerID: other.Id}
+		missingID := submitted.Id
+		if err := DB.Select("Label", "Owner").Save(&submitted).Error; err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		assertStored(t, missingID, 0, "inserted-selected")
+	})
+
+	t.Run("create with empty selected association leaves unselected foreign key unset", func(t *testing.T) {
+		_, other, _ := seed(t)
+		submitted := frozenRecord{Label: "selected-create", OwnerID: other.Id}
+		if err := DB.Select("Label", "Owner").Create(&submitted).Error; err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		assertStored(t, submitted.Id, 0, "selected-create")
+	})
+}
+
 func TestUpdateDecodeVirtualAttributes(t *testing.T) {
 	var user = User{
 		Name:     "jinzhu",

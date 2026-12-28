@@ -1075,6 +1075,45 @@ func (scope *Scope) changeableField(field *Field) bool {
 	return true
 }
 
+func (scope *Scope) omittedField(field *Field) bool {
+	for _, attr := range scope.OmitAttrs() {
+		if field.Name == attr || field.DBName == attr {
+			return true
+		}
+	}
+	return false
+}
+
+// setAssociationReference sets a belongs-to foreign key from its saved association.
+// A key the caller omitted is never set. A key outside Select is remembered so the
+// insert/update builders write it, because selecting the association links it.
+func (scope *Scope) setAssociationReference(field *Field, value interface{}) error {
+	if scope.omittedField(field) {
+		return nil
+	}
+	if !scope.changeableField(field) {
+		references := map[string]bool{}
+		if v, ok := scope.InstanceGet("gorm:association_reference_columns"); ok {
+			references = v.(map[string]bool)
+		}
+		references[field.DBName] = true
+		scope.InstanceSet("gorm:association_reference_columns", references)
+	}
+	return scope.SetColumn(field, value)
+}
+
+// isAssociationReference reports whether an unselected foreign key holds a value copied
+// from its saved association, rather than whatever the caller put on the struct.
+func (scope *Scope) isAssociationReference(field *Field) bool {
+	if scope.changeableField(field) || scope.omittedField(field) {
+		return false
+	}
+	if v, ok := scope.InstanceGet("gorm:association_reference_columns"); ok {
+		return v.(map[string]bool)[field.DBName]
+	}
+	return false
+}
+
 func (scope *Scope) related(value interface{}, foreignKeys ...string) *Scope {
 	toScope := scope.db.NewScope(value)
 	tx := scope.db.Set("gorm:association:source", scope.Value)
