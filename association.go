@@ -22,22 +22,25 @@ func (association *Association) Find(value interface{}) *Association {
 
 // Append append new associations for many2many, has_many, replace current association for has_one, belongs_to
 func (association *Association) Append(values ...interface{}) *Association {
-	if association.Error != nil {
+	if association.Error != nil || !association.sourceInScope() {
 		return association
 	}
 
 	if relationship := association.field.Relationship; relationship.Kind == "has_one" {
-		return association.Replace(values...)
+		return association.replace(values...)
 	}
 	return association.saveAssociations(values...)
 }
 
 // Replace replace current associations with new one
 func (association *Association) Replace(values ...interface{}) *Association {
-	if association.Error != nil {
+	if association.Error != nil || !association.sourceInScope() {
 		return association
 	}
+	return association.replace(values...)
+}
 
+func (association *Association) replace(values ...interface{}) *Association {
 	var (
 		relationship = association.field.Relationship
 		scope        = association.scope
@@ -58,7 +61,7 @@ func (association *Association) Replace(values ...interface{}) *Association {
 			for _, foreignKey := range relationship.ForeignDBNames {
 				foreignKeyMap[foreignKey] = nil
 			}
-			association.setErr(newDB.Model(scope.Value).UpdateColumn(foreignKeyMap).Error)
+			association.setErr(association.sourceDB().Model(scope.Value).UpdateColumn(foreignKeyMap).Error)
 		}
 	} else {
 		// Polymorphic Relations
@@ -128,7 +131,7 @@ func (association *Association) Replace(values ...interface{}) *Association {
 
 // Delete remove relationship between source & passed arguments, but won't delete those arguments
 func (association *Association) Delete(values ...interface{}) *Association {
-	if association.Error != nil {
+	if association.Error != nil || len(values) == 0 || !association.sourceInScope() {
 		return association
 	}
 
@@ -138,10 +141,6 @@ func (association *Association) Delete(values ...interface{}) *Association {
 		field        = association.field.Field
 		newDB        = scope.NewDB()
 	)
-
-	if len(values) == 0 {
-		return association
-	}
 
 	var deletingResourcePrimaryFieldNames, deletingResourcePrimaryDBNames []string
 	for _, field := range scope.New(reflect.New(field.Type()).Interface()).PrimaryFields() {
@@ -181,6 +180,11 @@ func (association *Association) Delete(values ...interface{}) *Association {
 		}
 
 		if relationship.Kind == "belongs_to" {
+			newDB = association.sourceDB()
+			for _, primaryField := range scope.PrimaryFields() {
+				newDB = newDB.Where(fmt.Sprintf("%v = ?", scope.Quote(primaryField.DBName)), primaryField.Field.Interface())
+			}
+
 			// find with deleting relation's foreign keys
 			primaryKeys := scope.getColumnAsArray(relationship.AssociationForeignFieldNames, values...)
 			newDB = newDB.Where(
@@ -366,6 +370,49 @@ func (association *Association) saveAssociations(values ...interface{}) *Associa
 		}
 	}
 	return association
+}
+
+// sourceDB returns a session without search information except the Where, Not
+// and Or conditions (and Unscoped) of the DB Association was opened with, so
+// writes to the source table stay within the caller's filters.
+func (association *Association) sourceDB() *DB {
+	var (
+		scope   = association.scope
+		filters = scope.Search
+		db      = scope.NewDB()
+	)
+	db.search = &search{
+		db:              db,
+		whereConditions: filters.whereConditions,
+		orConditions:    filters.orConditions,
+		notConditions:   filters.notConditions,
+		tableName:       filters.tableName,
+		Unscoped:        filters.Unscoped,
+		limit:           -1,
+		offset:          -1,
+	}
+	return db
+}
+
+// sourceInScope reports whether the source record still matches the Where, Not
+// and Or conditions Association was opened with, setting Error when it doesn't.
+// Writes to related and join tables can't carry those conditions themselves.
+func (association *Association) sourceInScope() bool {
+	filters := association.scope.Search
+	if len(filters.whereConditions)+len(filters.orConditions)+len(filters.notConditions) == 0 {
+		return true
+	}
+
+	var count int
+	if err := association.sourceDB().Model(association.scope.Value).Count(&count).Error; err != nil {
+		association.setErr(err)
+		return false
+	}
+	if count == 0 {
+		association.setErr(ErrRecordNotFound)
+		return false
+	}
+	return true
 }
 
 // setErr set error when the error is not nil. And return Association.
