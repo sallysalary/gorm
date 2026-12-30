@@ -780,6 +780,107 @@ func TestFindOrCreate(t *testing.T) {
 	}
 }
 
+type companyAccount struct {
+	ID        uint
+	CompanyID uint
+	UserID    uint
+	Email     string
+	Role      string
+}
+
+type companyMembership struct {
+	CompanyID uint
+	UserID    uint
+	Email     string
+	Role      string
+}
+
+func TestFindOrCreateAssignUpdatesOnlyMatchedRecord(t *testing.T) {
+	assign := map[string]interface{}{"email": "assigned@example.com", "role": "owner"}
+
+	cases := []struct {
+		name   string
+		model  interface{}
+		out    func() interface{}
+		chain  func(*gorm.DB) *gorm.DB
+		lookup []interface{}
+	}{
+		{
+			name:   "primary key loaded",
+			model:  &companyAccount{},
+			out:    func() interface{} { return &companyAccount{} },
+			chain:  func(db *gorm.DB) *gorm.DB { return db },
+			lookup: []interface{}{"user_id = ?", 2},
+		},
+		{
+			name:   "select omits primary key",
+			model:  &companyAccount{},
+			out:    func() interface{} { return &companyAccount{} },
+			chain:  func(db *gorm.DB) *gorm.DB { return db.Select([]string{"email", "role"}) },
+			lookup: []interface{}{"user_id = ?", 2},
+		},
+		{
+			name:   "no primary key",
+			model:  &companyMembership{},
+			out:    func() interface{} { return &companyMembership{} },
+			chain:  func(db *gorm.DB) *gorm.DB { return db },
+			lookup: []interface{}{"user_id = ?", 2},
+		},
+		{
+			name:   "no primary key with map lookup",
+			model:  &companyMembership{},
+			out:    func() interface{} { return &companyMembership{} },
+			chain:  func(db *gorm.DB) *gorm.DB { return db },
+			lookup: []interface{}{map[string]interface{}{"user_id": 2}},
+		},
+		{
+			name:   "no primary key with struct lookup",
+			model:  &companyMembership{},
+			out:    func() interface{} { return &companyMembership{} },
+			chain:  func(db *gorm.DB) *gorm.DB { return db },
+			lookup: []interface{}{companyMembership{UserID: 2}},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db := DB.New().BlockGlobalUpdate(true)
+			db.DropTable(c.model)
+			if err := db.AutoMigrate(c.model).Error; err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			table := db.NewScope(c.model).TableName()
+			for _, row := range []companyMembership{
+				{CompanyID: 1, UserID: 1, Email: "one@example.com", Role: "member"},
+				{CompanyID: 1, UserID: 2, Email: "two@example.com", Role: "member"},
+				{CompanyID: 2, UserID: 3, Email: "three@example.com", Role: "member"},
+			} {
+				if err := db.Table(table).Create(&row).Error; err != nil {
+					t.Fatalf("create: %v", err)
+				}
+			}
+
+			err := c.chain(db.Where("company_id = ?", 1)).Assign(assign).FirstOrCreate(c.out(), c.lookup...).Error
+			if err != nil {
+				t.Fatalf("FirstOrCreate: %v", err)
+			}
+
+			var got []companyMembership
+			if err := db.Table(table).Order("user_id").Find(&got).Error; err != nil {
+				t.Fatalf("reload: %v", err)
+			}
+			want := []companyMembership{
+				{CompanyID: 1, UserID: 1, Email: "one@example.com", Role: "member"},
+				{CompanyID: 1, UserID: 2, Email: "assigned@example.com", Role: "owner"},
+				{CompanyID: 2, UserID: 3, Email: "three@example.com", Role: "member"},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("only the matched record should get assigned attrs, got %+v", got)
+			}
+		})
+	}
+}
+
 func TestSelectWithEscapedFieldName(t *testing.T) {
 	user1 := User{Name: "EscapedFieldNameUser", Age: 1}
 	user2 := User{Name: "EscapedFieldNameUser", Age: 10}
