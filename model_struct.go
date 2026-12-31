@@ -20,8 +20,23 @@ var DefaultTableNameHandler = func(db *DB, defaultTableName string) string {
 // lock for mutating global cached model metadata
 var structsLock sync.Mutex
 
-// global cache of model metadata
+// global cache of model metadata, only holds models whose associations are fully set up
 var modelStructsMap sync.Map
+
+// serializes building model metadata that is not in modelStructsMap yet
+var modelStructsBuildLock sync.Mutex
+
+type modelStructKey struct {
+	singularTable bool
+	reflectType   reflect.Type
+}
+
+// modelStructBuild holds the models created by one top-level GetModelStruct call.
+// Nested lookups made while resolving associations (e.g. self-referencing models)
+// read them from here; they are published to modelStructsMap once the build is done.
+type modelStructBuild struct {
+	models map[modelStructKey]*ModelStruct
+}
 
 // ModelStruct model definition
 type ModelStruct struct {
@@ -180,12 +195,31 @@ func (scope *Scope) getModelStruct(rootScope *Scope, allFields []*StructField) *
 		scope.db.parent.RUnlock()
 	}
 
-	hashKey := struct {
-		singularTable bool
-		reflectType   reflect.Type
-	}{isSingularTable, reflectType}
+	hashKey := modelStructKey{isSingularTable, reflectType}
 	if value, ok := modelStructsMap.Load(hashKey); ok && value != nil {
 		return value.(*ModelStruct)
+	}
+
+	if scope.modelBuild == nil {
+		modelStructsBuildLock.Lock()
+		defer modelStructsBuildLock.Unlock()
+
+		if value, ok := modelStructsMap.Load(hashKey); ok && value != nil {
+			return value.(*ModelStruct)
+		}
+
+		build := &modelStructBuild{models: map[modelStructKey]*ModelStruct{}}
+		buildScope := *scope
+		buildScope.modelBuild = build
+		result := buildScope.getModelStruct(&buildScope, allFields)
+		for key, value := range build.models {
+			modelStructsMap.Store(key, value)
+		}
+		return result
+	}
+
+	if value, ok := scope.modelBuild.models[hashKey]; ok {
+		return value
 	}
 
 	modelStruct.ModelType = reflectType
@@ -646,7 +680,8 @@ func (scope *Scope) getModelStruct(rootScope *Scope, allFields []*StructField) *
 		}
 	}
 
-	modelStructsMap.Store(hashKey, &modelStruct)
+	// associations are resolved by the deferred funcs above, after this point
+	scope.modelBuild.models[hashKey] = &modelStruct
 
 	return &modelStruct
 }

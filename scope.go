@@ -24,6 +24,7 @@ type Scope struct {
 	skipLeft        bool
 	fields          *[]*Field
 	selectAttrs     *[]string
+	modelBuild      *modelStructBuild
 }
 
 // IndirectValue return scope's reflect value's indirect value
@@ -33,7 +34,7 @@ func (scope *Scope) IndirectValue() reflect.Value {
 
 // New create a new Scope without search information
 func (scope *Scope) New(value interface{}) *Scope {
-	return &Scope{db: scope.NewDB(), Search: &search{}, Value: value}
+	return &Scope{db: scope.NewDB(), Search: &search{}, Value: value, modelBuild: scope.modelBuild}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
